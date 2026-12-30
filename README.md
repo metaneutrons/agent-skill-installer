@@ -56,7 +56,7 @@ or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-agent-skill-installer = "0.1"
+agent-skill-installer = "0.2"
 ```
 
 ## Quick start
@@ -120,6 +120,48 @@ catalog
 
 `AgentSkill::with_catalog(catalog)` then uses it.
 
+## One project or export directory
+
+Use `Destination` when the user explicitly picks one directory. For example,
+a project may be prepared on a build machine without any assistant installed.
+This API requires a revision newer than the 0.2.1 release.
+It skips tool discovery and never reads a consent file. The caller decides
+whether to apply the single proposed action. Inspecting the destination
+creates no directories.
+
+```rust
+use agent_skill_installer::{Action, Destination, Done, Program, Skill};
+use std::path::Path;
+
+# fn example(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+let guide = Skill::new("example", "Explain the example project.", "# Example")?;
+let program = Program::new("example-cli", "1.0.0")?;
+let target = Destination::assess(
+    &guide, &program, root, Path::new(".agents/skills/example"),
+)?;
+if target.step().action == Action::Install {
+    // The user requested this exact location. Updates are a separate choice.
+    assert_eq!(target.apply()?, Done::Installed);
+}
+# Ok(())
+# }
+# example(tempfile::tempdir()?.path())?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Supply an existing trusted root and the relative path of the final directory,
+including its name. For an export choose any folder name and allow only
+`Action::Install`. For an update match `Action::Update`. Check the returned
+`Done` for changes since assessment and write failures. Neither operation
+overwrites an edited, foreign or newer copy. An export uses the standard
+installation record, so a tool can recognize it after it has been moved.
+
+Paths below the root are checked for traversal and links before writing.
+The parent directories must be under the caller's control throughout the
+operation. An explicit write reserves `.asi-<folder>.lock` beside the target.
+If interrupted, inspect that directory for the original under `previous`
+before clearing the reservation. Explicit writes never sweep other folders.
+
 ## Consent and updates
 
 Consent is given for a place, not for a version. What `assess` decides for a
@@ -134,8 +176,8 @@ place depends on what it finds there under the skill's name:
 | This program's copy, changed by somebody | Reported (`Problem::Modified`); replaced only when listed in `Approval::overwrite` |
 | A skill of that name that is not this program's | Reported (`Problem::Foreign`), never replaced |
 
-A copy counts as this program's when its `metadata` block carries the record
-the crate wrote, in the shape the crate writes it:
+A copy needs the same skill name and the installation record in its
+`metadata` block. The installer expects the fields it writes.
 
 ```yaml
 metadata:
@@ -178,10 +220,10 @@ installed too; the plan names them in `Plan::duplicated`.
   there, and the symlink cases are tested on Unix only.
 - **Four of the six tools are documented, not measured**: Codex, Copilot,
   Cursor and OpenCode.
-- **Two programs writing the same skill at the same moment** are not
+- **Concurrent writes through discovery** are not
   coordinated. Each write is atomic, so the place ends up with one complete
   version, but one of the two may report a failure.
-- **An interrupted process** can leave a `.asi-*` staging directory beside the
+- **Interrupted discovery** can leave a `.asi-*` staging directory beside the
   skills directory. The next write of the same skill removes it once it is an
   hour old; a younger one may belong to a write in progress.
 - **Package managers do not install skills.** That would be installing without

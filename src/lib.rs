@@ -19,7 +19,8 @@ pub use catalog::{Catalog, CatalogError, Location, SkillDir, Tool};
 pub use consent::Consent;
 pub use env::Environment;
 pub use install::{
-    Action, Approval, Assessment, Done, Found, Installer, Outcome, Problem, Program, Step, Why,
+    Action, Approval, Assessment, Destination, Done, Found, Installer, Outcome, Problem, Program,
+    Step, Why,
 };
 pub use name::{NameError, validate_name};
 pub use plan::{Plan, PlanError, Target, Unserved, plan};

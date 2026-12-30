@@ -14,6 +14,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod destination;
+pub use destination::Destination;
+
 use crate::catalog::Catalog;
 use crate::consent::Consent;
 use crate::env::Environment;
@@ -223,6 +226,11 @@ impl fmt::Display for Done {
 pub struct Installer<'a> {
     catalog: &'a Catalog,
     env: &'a Environment,
+    package: Package<'a>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Package<'a> {
     skill: &'a Skill,
     program: &'a Program,
 }
@@ -239,8 +247,7 @@ impl<'a> Installer<'a> {
         Self {
             catalog,
             env,
-            skill,
-            program,
+            package: Package { skill, program },
         }
     }
 
@@ -258,9 +265,9 @@ impl<'a> Installer<'a> {
             .targets
             .iter()
             .map(|target| {
-                let skill_dir = target.path.join(self.skill.name());
-                let found = self.found(&skill_dir);
-                let action = self.action(&found, true, declined(&target.path));
+                let skill_dir = target.path.join(self.package.skill.name());
+                let found = self.package.found(&skill_dir);
+                let action = self.package.action(&found, true, declined(&target.path));
                 Step {
                     place: target.path.clone(),
                     skill_dir,
@@ -277,12 +284,12 @@ impl<'a> Installer<'a> {
             if steps.iter().any(|step| step.place == place) {
                 continue;
             }
-            let skill_dir = place.join(self.skill.name());
-            let found = self.found(&skill_dir);
+            let skill_dir = place.join(self.package.skill.name());
+            let found = self.package.found(&skill_dir);
             if found == Found::Absent {
                 continue;
             }
-            let action = self.action(&found, false, false);
+            let action = self.package.action(&found, false, false);
             steps.push(Step {
                 git_root: resolve::git_root(&place),
                 place,
@@ -306,15 +313,15 @@ impl<'a> Installer<'a> {
             .filter_map(|step| {
                 let done = match &step.action {
                     Action::Install if approval.install.contains(&step.place) => {
-                        self.write(step, Done::Installed)
+                        self.package.write(step, Done::Installed)
                     }
-                    Action::Update { from } => {
-                        self.write(step, Done::Updated { from: from.clone() })
-                    }
+                    Action::Update { from } => self
+                        .package
+                        .write(step, Done::Updated { from: from.clone() }),
                     Action::Report(Problem::Modified)
                         if approval.overwrite.contains(&step.place) =>
                     {
-                        self.write(step, Done::Overwritten)
+                        self.package.write(step, Done::Overwritten)
                     }
                     _ => return None,
                 };
@@ -366,7 +373,9 @@ impl<'a> Installer<'a> {
             })
             .collect())
     }
+}
 
+impl Package<'_> {
     fn found(&self, skill_dir: &Path) -> Found {
         let meta = match fs::symlink_metadata(skill_dir) {
             Ok(meta) => meta,
@@ -381,12 +390,19 @@ impl<'a> Installer<'a> {
         if !meta.is_dir() {
             return Found::Foreign("is not a directory".to_string());
         }
-        let Ok(skill_md) = fs::read(skill_dir.join(SKILL_FILE)) else {
+        let entry = skill_dir.join(SKILL_FILE);
+        if !fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_file()) {
+            return Found::Foreign(format!("has no regular {SKILL_FILE}"));
+        }
+        let Ok(skill_md) = fs::read(entry) else {
             return Found::Foreign(format!("has no readable {SKILL_FILE}"));
         };
         let Some(record) = record::parse(&skill_md) else {
             return Found::Foreign("carries no installation record".to_string());
         };
+        if record.name != self.skill.name() {
+            return Found::Foreign(format!("contains another skill: {}", record.name));
+        }
         if record.installed_by != self.program.name {
             return Found::Foreign(format!("was installed by {}", record.installed_by));
         }
@@ -421,6 +437,10 @@ impl<'a> Installer<'a> {
     }
 
     fn write(&self, step: &Step, done: Done) -> Done {
+        self.write_with(step, done, None)
+    }
+
+    fn write_with(&self, step: &Step, done: Done, staging_dir: Option<&Path>) -> Done {
         let files = record::sealed(
             self.skill
                 .files_with_record(&self.program.name, &self.program.version.to_string()),
@@ -430,13 +450,24 @@ impl<'a> Installer<'a> {
         // checked once it has been moved aside, so nothing changed before that
         // instant is overwritten.
         let mut changed = false;
-        let result = replace_dir(&step.place, &step.skill_dir, &files, &mut |stage, path| {
+        let mut verify = |stage, path: &Path| {
             if stage == Stage::OldMovedAside && self.found(path) != step.found {
                 changed = true;
                 return Err(io::Error::other("changed since the assessment"));
             }
             Ok(())
-        });
+        };
+        let result = if let Some(dir) = staging_dir {
+            swap(
+                &step.skill_dir,
+                &files,
+                &mut verify,
+                &dir.join("new"),
+                &dir.join("previous"),
+            )
+        } else {
+            replace_dir(&step.place, &step.skill_dir, &files, &mut verify)
+        };
         match result {
             Ok(()) => done,
             Err(_) if changed => Done::Changed,
@@ -524,7 +555,23 @@ pub fn replace_dir(
 ) -> io::Result<()> {
     sweep_stale(place, skill_dir);
     fs::create_dir_all(place)?;
-    let new = staging(place, skill_dir, "new")?;
+    swap(
+        skill_dir,
+        files,
+        interrupt,
+        &staging(place, skill_dir, "new")?,
+        &staging(place, skill_dir, "old")?,
+    )
+}
+
+fn swap(
+    skill_dir: &Path,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    interrupt: &mut dyn FnMut(Stage, &Path) -> io::Result<()>,
+    new: &Path,
+    old: &Path,
+) -> io::Result<()> {
+    fs::create_dir(new)?;
     let written = (|| {
         for (relative, content) in files {
             let path = new.join(relative);
@@ -533,31 +580,34 @@ pub fn replace_dir(
             }
             fs::write(path, content)?;
         }
-        interrupt(Stage::Staged, &new)
+        interrupt(Stage::Staged, new)
     })();
     if let Err(error) = written {
-        let _ = fs::remove_dir_all(&new);
+        let _ = fs::remove_dir_all(new);
         return Err(error);
     }
 
-    let old = staging(place, skill_dir, "old")?;
     let had_old = fs::symlink_metadata(skill_dir).is_ok();
-    if had_old && let Err(error) = fs::rename(skill_dir, &old) {
-        let _ = fs::remove_dir_all(&new);
+    if had_old && let Err(error) = fs::rename(skill_dir, old) {
+        let _ = fs::remove_dir_all(new);
         return Err(error);
     }
-    let moved = interrupt(Stage::OldMovedAside, &old).and_then(|()| fs::rename(&new, skill_dir));
+    let moved = interrupt(Stage::OldMovedAside, old).and_then(|()| fs::rename(new, skill_dir));
     if let Err(error) = moved {
-        if had_old {
-            let _ = fs::rename(&old, skill_dir);
+        if had_old && let Err(restore) = fs::rename(old, skill_dir) {
+            let _ = fs::remove_dir_all(new);
+            return Err(io::Error::other(format!(
+                "{error}; restore failed: {restore}; original retained at {}",
+                old.display()
+            )));
         }
-        let _ = fs::remove_dir_all(&new);
+        let _ = fs::remove_dir_all(new);
         return Err(error);
     }
     // The new version is in place. Failing to delete the old one changes
     // nothing a tool sees; the next write sweeps it away.
     if had_old {
-        let _ = fs::remove_dir_all(&old);
+        let _ = fs::remove_dir_all(old);
     }
     Ok(())
 }

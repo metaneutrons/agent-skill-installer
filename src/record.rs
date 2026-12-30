@@ -26,6 +26,8 @@ const IGNORED: [&str; 2] = [".DS_Store", "Thumbs.db"];
 /// What a skill's frontmatter says about where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
+    /// The name rendered by the installer, independent of the folder name.
+    pub name: String,
     /// The program that installed it.
     pub installed_by: String,
     /// The program's version at the time.
@@ -157,6 +159,7 @@ pub fn parse(skill_md: &[u8]) -> Option<Record> {
     if lines.next()? != "---" {
         return None;
     }
+    let name = unquote(lines.next()?.strip_prefix("name: ")?)?;
     let mut in_metadata = false;
     let mut values = BTreeMap::new();
     for line in lines {
@@ -172,6 +175,7 @@ pub fn parse(skill_md: &[u8]) -> Option<Record> {
         }
     }
     Some(Record {
+        name,
         installed_by: values.remove("installed-by")?,
         installed_version: values.remove("installed-version")?,
         content_digest: values.remove("content-digest")?,

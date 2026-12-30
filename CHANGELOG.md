@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/metaneutrons/agent-skill-installer/compare/v0.2.1...v0.3.0) (2026-12-30)
+
+
+### Features
+
+* **install:** support scoped skill destinations for projects and exports ([#41](https://github.com/metaneutrons/agent-skill-installer/issues/41)) ([c354db6](https://github.com/metaneutrons/agent-skill-installer/commit/c354db66b1d65145cf94ab9325577851a5c078c7))
+
 ## [0.2.1](https://github.com/metaneutrons/agent-skill-installer/compare/v0.2.0...v0.2.1) (2026-10-12)
 
 
